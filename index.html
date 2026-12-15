@@ -201,6 +201,8 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:30px 0}
 
     <div class="grid kpis" id="kpis"></div>
 
+    <div id="segSection" class="section hidden"></div>
+
     <div class="grid three section">
       <div class="card">
         <h2><span id="blockTitle">Current block</span> <small id="blockLbl"></small></h2>
@@ -524,7 +526,66 @@ function renderOverview(){
   if(ratings().length){ [...S.conversations].sort((a,b)=>String(b.date+' '+b.time).localeCompare(String(a.date+' '+a.time))).forEach(c=>{ if(c.summary) notes.push({d:c.date,t:`${String(c.rating||'').toUpperCase()?String(c.rating).toUpperCase()+' · ':''}${c.company?c.company+': ':''}${c.summary}`,pos:/^[AB]$/i.test(c.rating||''),l:c.list}); }); }
   [...log].reverse().forEach(r=>{ if(r.what_worked&&!/^n\/?a$/i.test(r.what_worked)) notes.push({d:r.date,t:r.what_worked,pos:true,l:r.list}); if(r.what_didnt&&!/^n\/?a$/i.test(r.what_didnt)) notes.push({d:r.date,t:r.what_didnt,pos:false,l:r.list}); });
   $('#feed').innerHTML = notes.length ? notes.slice(0,6).map(n=>`<div class="note ${n.pos?'':'neg'}"><div class="h">${esc(nice(parseDate(n.d)))} · ${ratings().length?'From a conversation':(n.pos?'What worked':'What we learned')}${n.l?' · '+esc(shortList(n.l)):''}</div>${esc(n.t)}</div>`).join('') : '<div class="empty">Callers\' notes from each session will show up here.</div>';
-  renderDialpad();
+  renderDialpad(); renderSegments();
+}
+// ---------- segments (optional: shown only when Settings has "segments") ----------
+function segDefs(){ return opts('segments').map(x=>{ const [code,label]=x.split('|'); return {code:String(code||'').trim(), label:String(label||code||'').trim()}; }).filter(s=>s.code); }
+function segOf(r){
+  const own = String(r.segment||'').trim(); if(own) return own;
+  const defs = segDefs(), list = String(r.list||'').trim();
+  for(const s of defs){ if(list && opts('segment_lists_'+s.code).includes(list)) return s.code; }
+  return L('segment_default', defs.length ? defs[0].code : '');
+}
+function segRange(){
+  const start = parseDate(S.settings.test_window_start), end = parseDate(S.settings.test_window_end);
+  const pauses = opts('pause_dates').map(p=>{ const m=p.split(/\s+to\s+/i); const a=parseDate(m[0]), b=parseDate(m[1]||m[0]); return a&&b?[a,b]:null; }).filter(Boolean);
+  return {start, end, pauses};
+}
+function inWindow(d, R){ if(!d) return false; if(R.start && d<R.start) return false; if(R.end && d>R.end) return false; return !R.pauses.some(([a,b])=>d>=a && d<=b); }
+function segWeeks(R){
+  const today=new Date(); today.setHours(0,0,0,0);
+  const first = R.start || parseDate(S.settings.start_date); if(!first) return [];
+  const last = R.end && R.end<today ? R.end : today; const out=[];
+  for(let w=weekStart(first); w<=last; w=new Date(w.getFullYear(),w.getMonth(),w.getDate()+7)){
+    for(let i=0;i<5;i++){ if(inWindow(new Date(w.getFullYear(),w.getMonth(),w.getDate()+i),R)){ out.push(w); break; } }
+  }
+  return out;
+}
+function renderSegments(){
+  const box = $('#segSection'); if(!box) return; const defs = segDefs();
+  if(!defs.length){ box.classList.add('hidden'); box.innerHTML=''; return; }
+  box.classList.remove('hidden');
+  const R = segRange(), weeks = segWeeks(R); const today=new Date(); today.setHours(0,0,0,0);
+  const winTxt = R.start ? `${nice(R.start)} to ${R.end?nice(R.end):'today'}` + (R.pauses.length?`, paused ${R.pauses.map(p=>nice(p[0])+' to '+nice(p[1])).join(', ')}`:'') : 'all time';
+  box.innerHTML = `<div class="card" style="margin-bottom:14px"><h2>${esc(L('segment_title','Results by segment'))} <small>test window ${esc(winTxt)}</small></h2><div class="muted" style="font-size:12px">Each meeting counts in the week it was booked. Each cell shows that week, with the running total for the window under it.</div></div><div class="grid two">${defs.map(s=>segCard(s,R,weeks,today)).join('')}</div>`;
+}
+function segCard(s, R, weeks, today){
+  const HELD='Yes, it happened', K=['calls','conv','int','bk','held'];
+  const log = S.callLog.filter(r=>segOf(r)===s.code), mtgs = S.meetings.filter(m=>segOf(m)===s.code);
+  const cum={calls:0,conv:0,int:0,bk:0,held:0};
+  const rows = weeks.map(w=>{
+    const we = new Date(w.getFullYear(),w.getMonth(),w.getDate()+7);
+    const inW = d => d && d>=w && d<we && inWindow(d,R);
+    const t = totals(log.filter(r=>inW(parseDate(r.date)))), bk = mtgs.filter(m=>inW(parseDate(m.booked_date)));
+    const v = {calls:t.calls,conv:t.conv,int:t.int,bk:bk.length,held:bk.filter(m=>m.took_place===HELD).length};
+    K.forEach(k=>cum[k]+=v[k]);
+    return `<tr><td>${esc(nice(w))}</td>${K.map(k=>`<td class="num">${fmtN(v[k])}<div class="muted" style="font-size:11px">${fmtN(cum[k])} total</div></td>`).join('')}</tr>`;
+  }).join('');
+  const table = weeks.length ? `<div class="tablewrap"><table style="min-width:0"><thead><tr><th>Week of</th><th class="num">Calls</th><th class="num">Conv.</th><th class="num">${esc(L('label_interested','Interested'))}</th><th class="num">Booked</th><th class="num">Held</th></tr></thead><tbody>${rows}</tbody><tfoot><tr><td>Window total</td>${K.map(k=>`<td class="num">${fmtN(cum[k])}</td>`).join('')}</tr></tfoot></table></div>` : '<div class="empty">No calling weeks in the test window yet.</div>';
+  const byDate = (a,b)=>(parseDate(b.meeting_date)||0)-(parseDate(a.meeting_date)||0);
+  const who = m => `<b>${esc(m.name||'Unnamed')}</b> <span class="muted">${esc([m.title,m.company].filter(Boolean).join(' · '))}</span>`;
+  const line = (m, extra) => `<div style="padding:7px 0;border-bottom:1px solid var(--line)">${who(m)}<div style="margin-top:4px">${extra}</div></div>`;
+  const leads = mtgs.filter(m=>m.took_place===HELD && !/^no$/i.test(String(m.right_person||'').trim()) && m.outcome!=='Wrong person').sort(byDate);
+  const noshows = mtgs.filter(m=>m.took_place==='No-show').sort(byDate);
+  const leadsHtml = leads.length ? leads.map(m=>line(m, `<span class="pill good">Held ${esc(nice(parseDate(m.meeting_date)))}</span>${m.outcome?` <span class="pill">${esc(m.outcome)}</span>`:''}`)).join('') : '<div class="muted" style="padding:6px 0">None yet.</div>';
+  const nsHtml = noshows.length ? noshows.map(m=>line(m, `<span class="pill bad">No-show ${esc(nice(parseDate(m.meeting_date)))}</span> <span class="pill ${m.rebooked_date?'blue':'warn'}">${esc(m.rebook_status||(m.rebooked_date?'Rebooked':'Not rebooked yet'))}${m.rebooked_date?' · '+esc(nice(parseDate(m.rebooked_date))):''}</span>`)).join('') : '<div class="muted" style="padding:6px 0">None.</div>';
+  const cards = [...mtgs].sort(byDate).map(m=>{ const md=parseDate(m.meeting_date); const res = m.outcome || m.took_place || (md && md>=today ? 'Upcoming' : 'Awaiting update');
+    const cls = m.outcome ? '' : (tookPill(m.took_place) || (res==='Upcoming'?'blue':'warn'));
+    return `<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:8px"><b>${esc(m.name||'Unnamed')}</b><div class="muted" style="font-size:12px">${esc([m.title,m.company].filter(Boolean).join(' · '))}</div><div style="margin-top:6px"><span class="pill">📅 ${esc(md?nice(md):'No date')}</span> <span class="pill ${cls}">${esc(res)}</span></div></div>`; }).join('') || '<div class="muted" style="padding:6px 0">No meetings yet.</div>';
+  return `<div class="card"><h2>${esc(s.label)} <small>weekly funnel</small></h2>${table}
+    <h2 style="margin-top:18px">Leads <small>held with the right person</small></h2>${leadsHtml}
+    <h2 style="margin-top:18px">No-shows <small>with rebook status</small></h2>${nsHtml}
+    <h2 style="margin-top:18px">Meetings</h2>${cards}</div>`;
 }
 function renderDialpad(){
   const dc = S.dialpadCalls||[]; $('#dialSection').classList.toggle('hidden', !dc.length); if(!dc.length) return;
