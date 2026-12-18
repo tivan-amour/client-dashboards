@@ -241,6 +241,13 @@ footer{color:var(--muted);font-size:12px;text-align:center;padding:30px 0}
       </div>
     </div>
 
+    <div class="section hidden" id="typeSection">
+      <div class="card"><h2 id="hByType">Leads by business type <small>business type from the lead list each contact came from</small></h2>
+        <div class="grid two" style="align-items:start"><div class="chartbox" id="typeBox"><canvas id="chByType"></canvas></div><div class="tablewrap"><table id="typeTable" style="min-width:0"></table></div></div>
+        <div class="muted" id="typeNote" style="font-size:12px;margin-top:8px"></div>
+      </div>
+    </div>
+
     <div class="grid two section hidden" id="dialSection">
       <div class="card"><h2>Rates by number type <small>from Dialpad · first bar = all calls</small></h2><div class="chartbox"><canvas id="chPhoneType"></canvas></div></div>
       <div class="card"><h2>Calls and conversations by hour <small>local time of the call</small></h2><div class="chartbox"><canvas id="chHour"></canvas></div></div>
@@ -621,6 +628,24 @@ function renderRatedOverview(log, t){
   const lists = [...new Set(log.map(r=>r.list).concat(cv.map(c=>c.list)).filter(l=>l && l!=='(unmatched)'))];
   $('#hByList').textContent = RS.map(r=>r.code).join(' / ') + ' leads by list';
   chart('chByList',{type:'bar',data:{labels:lists.map(shortList),datasets:RS.map(r=>({label:`${r.code} · ${r.label}`, data:lists.map(l=>cv.filter(c=>code(c)===r.code && c.list===l).length), backgroundColor:col(r), borderRadius:6, maxBarThickness:40}))},options:baseOpts(true)});
+  renderByType(cv, RS, col, code);
+}
+function renderByType(cv, RS, col, code){
+  const sec = $('#typeSection'); if(!sec) return;
+  const codes = RS.map(r=>r.code), leads = cv.filter(c=>codes.includes(code(c)));
+  if(!leads.length || !S.conversations.some(c=>'category' in c)){ sec.classList.add('hidden'); return; }
+  const UNK = 'Unknown';
+  const typeOf = c => { const v = String(c.category||'').trim().replace(/^End Users$/i,'End User'); return v || UNK; };
+  const m = {}; leads.forEach(c=>{ const k=typeOf(c); (m[k]=m[k]||{total:0}); m[k][code(c)]=(m[k][code(c)]||0)+1; m[k].total++; });
+  const keys = Object.keys(m).sort((a,b)=> (a===UNK)-(b===UNK) || m[b].total-m[a].total || a.localeCompare(b));
+  sec.classList.remove('hidden');
+  $('#typeBox').style.height = Math.max(240, keys.length*34+70) + 'px';
+  chart('chByType',{type:'bar',data:{labels:keys,datasets:RS.map(r=>({label:`${r.code} · ${r.label}`, data:keys.map(k=>m[k][r.code]||0), backgroundColor:col(r), borderRadius:4, maxBarThickness:26}))},
+    options:Object.assign(baseOpts(true),{indexAxis:'y',scales:{x:{stacked:true,beginAtZero:true,ticks:{precision:0},grid:{color:'#f1f5f9'}},y:{stacked:true,grid:{display:false}}}})});
+  const tot = k => keys.reduce((n,t)=>n+(m[t][k]||0),0);
+  $('#typeTable').innerHTML = `<thead><tr><th>Business type</th>${codes.map(c=>`<th class="num">${esc(c)}</th>`).join('')}<th class="num">Total</th></tr></thead><tbody>${keys.map(k=>`<tr><td>${esc(k)}</td>${codes.map(c=>`<td class="num">${fmtN(m[k][c]||0)}</td>`).join('')}<td class="num"><b>${fmtN(m[k].total)}</b></td></tr>`).join('')}</tbody><tfoot><tr><td>All leads</td>${codes.map(c=>`<td class="num">${fmtN(tot(c))}</td>`).join('')}<td class="num">${fmtN(leads.length)}</td></tr></tfoot>`;
+  const unk = m[UNK] ? m[UNK].total : 0;
+  $('#typeNote').textContent = unk ? `${unk} lead${unk===1?'':'s'} under Unknown: that contact's business type isn't on the lead lists.` : '';
 }
 function baseOpts(legend){ return {responsive:true,maintainAspectRatio:false,plugins:{legend:{display:!!legend,position:'bottom'}},scales:{y:{beginAtZero:true,grid:{color:'#f1f5f9'},ticks:{precision:0}},x:{grid:{display:false}}}}; }
 const shortList = l => String(l||'').replace(/^.*?\|\s*/,'').replace(/\s*\|\s*HQ$/,'') || l;
